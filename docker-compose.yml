@@ -1,0 +1,56 @@
+version: '3.8'
+
+services:
+  # Signaling сервер
+  callgate:
+    build: .
+    ports:
+      - "8080:8080"
+    environment:
+      - HOST=0.0.0.0
+      - PORT=8080
+      - JWT_SECRET=your-super-secret-jwt-key-change-in-production
+      - JWT_EXPIRATION=86400
+      - TURN_SERVER_URL=turn:turn:3478
+      - TURN_USERNAME=callgate
+      - TURN_PASSWORD=callgate-secret
+      - TURN_REALM=callgate
+      - TURN_TTL=86400
+      - LOG_LEVEL=info
+    depends_on:
+      - turn
+    networks:
+      - callgate-network
+    restart: unless-stopped
+
+  # coturn (STUN/TURN сервер)
+  turn:
+    image: coturn/coturn:latest
+    ports:
+      - "3478:3478"
+      - "3478:3478/udp"
+      - "5349:5349"
+      - "5349:5349/udp"
+      # UDP relay ports
+      - "49152-49200:49152-49200/udp"
+    environment:
+      - TURN_SERVER_REALM=callgate
+      - TURN_SERVER_USER=callgate:callgate-secret
+    command:
+      - -c
+      - /etc/turnserver.conf
+      - --external-ip=turn
+      - --listening-ip=0.0.0.0
+      - --relay-ip=turn
+      - --min-port=49152
+      - --max-port=49200
+      - --verbose
+    volumes:
+      - ./turnserver.conf:/etc/turnserver.conf:ro
+    networks:
+      - callgate-network
+    restart: unless-stopped
+
+networks:
+  callgate-network:
+    driver: bridge
