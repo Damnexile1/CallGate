@@ -122,11 +122,12 @@ func (h *Hub) unregisterClient(client *Client) {
 func (h *Hub) handleMessage(client *Client, data []byte) error {
 	var msg models.SignalingMessage
 	if err := json.Unmarshal(data, &msg); err != nil {
+		log.Printf("[WS] unmarshal error: %v, data: %s", err, string(data))
 		return err
 	}
 
 	msg.From = client.userID
-	log.Printf("[WS] received %s from %s: call %s", msg.Type, msg.From, msg.CallID)
+	log.Printf("[WS] received %s from %s: call %s, data: %s", msg.Type, msg.From, msg.CallID, string(data))
 
 	switch msg.Type {
 	case models.MsgCallStart:
@@ -159,12 +160,19 @@ func (h *Hub) handleCallStart(client *Client, msg *models.SignalingMessage) erro
 		h.callMgr.SetSDP(session.ID, msg.SDP, true)
 	}
 
-	// Отправляем предложение получателю
+	// Отправляем предложение получателю с правильным callId
 	recipient := h.getClient(msg.To)
 	if recipient != nil {
-		recipient.send(msg)
+		log.Printf("[WS] forwarding call_start to %s", msg.To)
+		recipient.send(map[string]interface{}{
+			"type":   "call_start",
+			"callId": session.ID,
+			"from":   msg.From,
+			"sdp":    msg.SDP,
+		})
 	} else {
 		// Пользователь офлайн — отправляем push
+		log.Printf("[WS] user %s offline, sending push", msg.To)
 		h.pushSvc.SendCallNotification(nil, msg.To, session.ID, msg.From)
 	}
 

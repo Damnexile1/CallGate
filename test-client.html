@@ -43,12 +43,13 @@
   <div class="log" id="log"></div>
 
   <script>
-    const API_URL = 'http://localhost:8080';
+    const API_URL = 'https://3ae26d7b5f88e54f-85-174-205-87.serveousercontent.com';
     let ws = null;
     let pc = null;
     let localStream = null;
     let callId = null;
     let isCaller = false;
+    let turnConfig = null;
 
     function log(msg) {
       const el = document.getElementById('log');
@@ -74,10 +75,20 @@
         const { token } = await res.json();
         log(`Token received: ${token.substring(0, 20)}...`);
 
-        // Получить TURN credentials
-        const turnRes = await fetch(`${API_URL}/api/turn/credentials?userId=${userId}`);
-        const turnConfig = await turnRes.json();
-        log(`TURN config received`);
+        // Получить TURN credentials (опционально)
+        try {
+          const turnRes = await fetch(`${API_URL}/api/turn/credentials?userId=${userId}`);
+          turnConfig = await turnRes.json();
+          log(`TURN config received`);
+        } catch (err) {
+          log(`TURN not available, using public TURN`);
+          // Публичный бесплатный TURN для тестов (openrelay.metered.ca)
+          turnConfig = {
+            urls: ['turn:openrelay.metered.ca:80', 'turn:openrelay.metered.ca:443', 'stun:openrelay.metered.ca:80'],
+            username: 'openrelayproject',
+            credential: 'openrelayproject'
+          };
+        }
 
         // Подключиться к WebSocket
         ws = new WebSocket(`${API_URL}/ws?token=${token}`);
@@ -86,14 +97,21 @@
           document.getElementById('startBtn').disabled = false;
           log('WebSocket connected');
         };
-        ws.onmessage = (event) => handleMessage(JSON.parse(event.data));
+        ws.onmessage = (event) => {
+          log(`Received: ${JSON.stringify(event.data).substring(0, 50)}...`);
+          handleMessage(JSON.parse(event.data));
+        };
+        ws.onerror = (err) => {
+          log(`WebSocket error: ${err}`);
+          console.error('WS error:', err);
+        };
         ws.onclose = () => {
           setStatus('Disconnected');
           log('WebSocket closed');
         };
 
         // Получить локальный поток
-        localStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+        localStream = await navigator.mediaDevices.getUserMedia({ video: false, audio: true });
         document.getElementById('localVideo').srcObject = localStream;
         log('Local media obtained');
 
@@ -107,17 +125,28 @@
       const calleeId = document.getElementById('calleeId').value;
       if (!calleeId) return alert('Enter callee ID');
 
+      if (!ws || ws.readyState !== WebSocket.OPEN) {
+        alert('Not connected to WebSocket');
+        return;
+      }
+
       isCaller = true;
       callId = `call_${Date.now()}_user1_${calleeId}`;
 
+      log(`Using TURN config: ${JSON.stringify(turnConfig)}`);
       pc = new RTCPeerConnection({
-        iceServers: [{ urls: 'turn:localhost:3478' }]
+        iceServers: [
+          turnConfig,
+          { urls: 'stun:stun.l.google.com:19302' },
+          { urls: 'stun:stun1.l.google.com:19302' }
+        ]
       });
 
       localStream.getTracks().forEach(track => pc.addTrack(track, localStream));
 
       pc.onicecandidate = (e) => {
         if (e.candidate) {
+          log(`Sending ICE candidate`);
           ws.send(JSON.stringify({
             type: 'ice_candidate',
             callId,
@@ -134,12 +163,15 @@
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
 
-      ws.send(JSON.stringify({
+      const message = {
         type: 'call_start',
         to: calleeId,
         callId,
         sdp: offer
-      }));
+      };
+      log(`Sending: ${JSON.stringify(message)}`);
+      ws.send(JSON.stringify(message));
+      log(`Message sent, readyState: ${ws.readyState}`);
 
       setStatus(`Calling ${calleeId}...`);
       document.getElementById('endBtn').disabled = false;
@@ -199,8 +231,13 @@
           document.getElementById('acceptBtn').disabled = false;
           document.getElementById('endBtn').disabled = false;
 
+          log(`Using TURN config: ${JSON.stringify(turnConfig)}`);
           pc = new RTCPeerConnection({
-            iceServers: [{ urls: 'turn:localhost:3478' }]
+            iceServers: [
+              turnConfig,
+              { urls: 'stun:stun.l.google.com:19302' },
+              { urls: 'stun:stun1.l.google.com:19302' }
+            ]
           });
 
           localStream.getTracks().forEach(track => pc.addTrack(track, localStream));

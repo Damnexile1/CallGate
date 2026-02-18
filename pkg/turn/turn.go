@@ -20,7 +20,7 @@ func NewService(cfg *config.Config) *Service {
 
 // GenerateCredentials генерирует временные credentials для coturn
 // Используется механизм long-term credentials (RFC 5389)
-func (s *Service) GenerateCredentials(username string) (string, string, error) {
+func (s *Service) GenerateCredentials(username string) (map[string]interface{}, error) {
 	// Формируем TTL для credentials
 	ttl := int64(s.cfg.TURNTTL.Seconds())
 	timestamp := time.Now().Unix() + ttl
@@ -33,19 +33,14 @@ func (s *Service) GenerateCredentials(username string) (string, string, error) {
 	h.Write([]byte(turnUsername))
 	password := base64.StdEncoding.EncodeToString(h.Sum(nil))
 
-	return turnUsername, password, nil
+	return map[string]interface{}{
+		"urls":       []string{s.cfg.TURNServerURL},
+		"username":   turnUsername,
+		"credential": password,
+	}, nil
 }
 
 // GetTURNCredentials возвращает полные данные для подключения к TURN
 func (s *Service) GetTURNCredentials(userID string) (map[string]interface{}, error) {
-	username, password, err := s.GenerateCredentials(userID)
-	if err != nil {
-		return nil, err
-	}
-
-	return map[string]interface{}{
-		"urls":       []string{s.cfg.TURNServerURL},
-		"username":   username,
-		"credential": password,
-	}, nil
+	return s.GenerateCredentials(userID)
 }
