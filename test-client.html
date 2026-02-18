@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>CallGate Test Client</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 800px; margin: 20px auto; padding: 20px; }
+    .video-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 20px 0; }
+    video { width: 100%; background: #000; border-radius: 8px; }
+    .controls { display: flex; gap: 10px; margin: 20px 0; }
+    button { padding: 10px 20px; font-size: 14px; cursor: pointer; }
+    input { padding: 8px; font-size: 14px; width: 200px; }
+    .status { padding: 10px; background: #f0f0f0; border-radius: 4px; margin: 10px 0; }
+    .log { height: 200px; overflow-y: auto; background: #1a1a1a; color: #0f0; padding: 10px; font-family: monospace; font-size: 12px; border-radius: 4px; }
+  </style>
+</head>
+<body>
+  <h1>📞 CallGate Test Client</h1>
+  
+  <div class="controls">
+    <input type="text" id="userId" placeholder="Your User ID" value="user1">
+    <input type="text" id="calleeId" placeholder="Call User ID" value="user2">
+    <button onclick="connect()">Connect</button>
+    <button onclick="startCall()" id="startBtn" disabled>📞 Start Call</button>
+    <button onclick="acceptCall()" id="acceptBtn" disabled>✅ Accept</button>
+    <button onclick="endCall()" id="endBtn" disabled>❌ End</button>
+  </div>
+
+  <div class="status" id="status">Status: Disconnected</div>
+
+  <div class="video-grid">
+    <div>
+      <h3>Local</h3>
+      <video id="localVideo" autoplay muted></video>
+    </div>
+    <div>
+      <h3>Remote</h3>
+      <video id="remoteVideo" autoplay></video>
+    </div>
+  </div>
+
+  <div class="log" id="log"></div>
+
+  <script>
+    const API_URL = 'http://localhost:8080';
+    let ws = null;
+    let pc = null;
+    let localStream = null;
+    let callId = null;
+    let isCaller = false;
+
+    function log(msg) {
+      const el = document.getElementById('log');
+      el.innerHTML += `[${new Date().toLocaleTimeString()}] ${msg}\n`;
+      el.scrollTop = el.scrollHeight;
+    }
+
+    function setStatus(msg) {
+      document.getElementById('status').textContent = `Status: ${msg}`;
+    }
+
+    async function connect() {
+      const userId = document.getElementById('userId').value;
+      if (!userId) return alert('Enter User ID');
+
+      try {
+        // Получить токен
+        const res = await fetch(`${API_URL}/api/token`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ userId, username: userId, tenantId: 'test' })
+        });
+        const { token } = await res.json();
+        log(`Token received: ${token.substring(0, 20)}...`);
+
+        // Получить TURN credentials
+        const turnRes = await fetch(`${API_URL}/api/turn/credentials?userId=${userId}`);
+        const turnConfig = await turnRes.json();
+        log(`TURN config received`);
+
+        // Подключиться к WebSocket
+        ws = new WebSocket(`${API_URL}/ws?token=${token}`);
+        ws.onopen = () => {
+          setStatus('Connected');
+          document.getElementById('startBtn').disabled = false;
+          log('WebSocket connected');
+        };
+        ws.onmessage = (event) => handleMessage(JSON.parse(event.data));
+        ws.onclose = () => {
+          setStatus('Disconnected');
+          log('WebSocket closed');
+        };
+
+        // Получить локальный поток
+        localStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+        document.getElementById('localVideo').srcObject = localStream;
+        log('Local media obtained');
+
+      } catch (err) {
+        log(`Error: ${err.message}`);
+        setStatus(`Error: ${err.message}`);
+      }
+    }
+
+    async function startCall() {
+      const calleeId = document.getElementById('calleeId').value;
+      if (!calleeId) return alert('Enter callee ID');
+
+      isCaller = true;
+      callId = `call_${Date.now()}_user1_${calleeId}`;
+
+      pc = new RTCPeerConnection({
+        iceServers: [{ urls: 'turn:localhost:3478' }]
+      });
+
+      localStream.getTracks().forEach(track => pc.addTrack(track, localStream));
+
+      pc.onicecandidate = (e) => {
+        if (e.candidate) {
+          ws.send(JSON.stringify({
+            type: 'ice_candidate',
+            callId,
+            candidate: e.candidate
+          }));
+        }
+      };
+
+      pc.ontrack = (e) => {
+        document.getElementById('remoteVideo').srcObject = e.streams[0];
+        log('Remote track received');
+      };
+
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+
+      ws.send(JSON.stringify({
+        type: 'call_start',
+        to: calleeId,
+        callId,
+        sdp: offer
+      }));
+
+      setStatus(`Calling ${calleeId}...`);
+      document.getElementById('endBtn').disabled = false;
+      log(`Call started: ${callId}`);
+    }
+
+    async function acceptCall() {
+      if (!pc || !callId) return;
+
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+
+      ws.send(JSON.stringify({
+        type: 'call_accept',
+        callId,
+        sdp: answer
+      }));
+
+      setStatus('In call');
+      document.getElementById('acceptBtn').disabled = true;
+      log('Call accepted');
+    }
+
+    async function endCall() {
+      if (ws && callId) {
+        ws.send(JSON.stringify({ type: 'call_end', callId }));
+      }
+      if (pc) {
+        pc.close();
+        pc = null;
+      }
+      callId = null;
+      setStatus('Call ended');
+      document.getElementById('startBtn').disabled = false;
+      document.getElementById('acceptBtn').disabled = true;
+      document.getElementById('endBtn').disabled = false;
+      log('Call ended');
+    }
+
+    async function handleMessage(msg) {
+      log(`Received: ${msg.type}`);
+
+      switch (msg.type) {
+        case 'turn_config':
+          log('TURN config received');
+          break;
+
+        case 'call_started':
+          callId = msg.callId;
+          log(`Call created: ${callId}`);
+          break;
+
+        case 'call_start':
+          callId = msg.callId;
+          isCaller = false;
+          setStatus(`Incoming call from ${msg.from}`);
+          document.getElementById('acceptBtn').disabled = false;
+          document.getElementById('endBtn').disabled = false;
+
+          pc = new RTCPeerConnection({
+            iceServers: [{ urls: 'turn:localhost:3478' }]
+          });
+
+          localStream.getTracks().forEach(track => pc.addTrack(track, localStream));
+
+          pc.onicecandidate = (e) => {
+            if (e.candidate) {
+              ws.send(JSON.stringify({
+                type: 'ice_candidate',
+                callId,
+                candidate: e.candidate
+              }));
+            }
+          };
+
+          pc.ontrack = (e) => {
+            document.getElementById('remoteVideo').srcObject = e.streams[0];
+            log('Remote track received');
+          };
+
+          await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
+          break;
+
+        case 'call_accepted':
+          setStatus('In call');
+          await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
+          break;
+
+        case 'call_declined':
+          setStatus('Call declined');
+          log('Call was declined');
+          break;
+
+        case 'call_ended':
+          setStatus('Call ended by peer');
+          if (pc) pc.close();
+          pc = null;
+          callId = null;
+          break;
+
+        case 'ice_candidate':
+          if (pc) {
+            await pc.addIceCandidate(new RTCIceCandidate(msg.candidate));
+          }
+          break;
+      }
+    }
+  </script>
+</body>
+</html>
